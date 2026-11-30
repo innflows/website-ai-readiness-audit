@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use @innflows/ai-readiness-audit in research, benchmarks, or engineering workflows, please cite this software."
+type: software
+title: "@innflows/ai-readiness-audit: Zero-Dependency GEO & AEO Website AI-Readiness CLI, Node SDK & MCP Server"
+authors:
+  - name: "Innflows Engineering & Research"
+    website: "https://www.innflows.com"
+repository-code: "https://github.com/innflows/website-ai-readiness-audit"
+url: "https://www.npmjs.com/package/@innflows/ai-readiness-audit"
+license: MIT
+version: "0.3.1"
+date-released: "2026-11-28"
+keywords:
+  - generative-engine-optimization
+  - answer-engine-optimization
+  - geo
+  - aeo
+  - llms-txt
+  - mcp-server
+  - schema-org
+  - ai-crawlers
+  - technical-seo
