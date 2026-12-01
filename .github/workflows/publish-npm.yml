@@ -28,20 +28,27 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Publish to npm with OIDC Provenance
-        run: npm publish --provenance --access public
+      - name: Publish to npm with OIDC Provenance (idempotent)
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if npm view "@innflows/ai-readiness-audit@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "@innflows/ai-readiness-audit@${PKG_VER} is already live on npm; skipping npm publish."
+          else
+            npm publish --provenance --access public
+          fi
 
       - name: Sync Official MCP Registry via GitHub OIDC (after npm CDN propagation)
-        continue-on-error: true
         run: |
           curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar -xz mcp-publisher
           chmod +x ./mcp-publisher
           ./mcp-publisher login github-oidc
-          for i in $(seq 1 18); do
+          for i in $(seq 1 36); do
             if ./mcp-publisher publish server.json; then
               echo "MCP Registry synced on attempt $i"
               exit 0
             fi
-            echo "Waiting 10s for npm CDN propagation (attempt $i/18)..."
+            echo "Waiting 10s for npm CDN propagation (attempt $i/36)..."
             sleep 10
           done
+          echo "ERROR: MCP Registry sync failed after 360s"
+          exit 1
