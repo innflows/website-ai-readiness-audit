@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-website-ai-readiness-audit v0.3.0 — Zero-dependency GEO & AEO CLI toolkit.
+website-ai-readiness-audit v0.3.2 — Zero-dependency GEO & AEO CLI toolkit.
 Maintained by Innflows (https://www.innflows.com), a Generative Engine Optimization (GEO) platform.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 
 AI_CRAWLERS = (
     "OAI-SearchBot",
@@ -283,6 +283,32 @@ def parse_llms_txt_document(content: str) -> dict[str, object]:
     }
 
 
+
+
+def evaluate_llms_endpoints(
+    llms_status: int, llms_body: str, full_status: int = 0, full_body: str = ""
+) -> tuple[CheckResult, dict[str, object]]:
+    parsed_full = parse_llms_txt_document(full_body) if full_status == 200 and full_body.strip() else None
+    full_trap = bool(full_status == 200 and parsed_full and parsed_full["is_html_fallback"])
+    full_valid = bool(full_status == 200 and len(full_body.strip()) > 80 and parsed_full and not parsed_full["is_html_fallback"])
+    full_meta: dict[str, object] = {
+        "http_status": full_status,
+        "present": full_valid,
+        "is_html_fallback": full_trap,
+        "char_length": len(full_body) if full_status == 200 else 0,
+    }
+    if llms_status == 200 and len(llms_body.strip()) > 80:
+        parsed_llms = parse_llms_txt_document(llms_body)
+        if parsed_llms["is_html_fallback"]:
+            return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt returns SPA HTML soft-200 shell instead of plain Markdown"), full_meta
+        if full_trap:
+            return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", f"/llms.txt valid ({len(llms_body)} chars), but /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown"), full_meta
+        suffix = f" + /llms-full.txt ({len(full_body)} chars)" if full_valid else ""
+        return CheckResult("llms_txt", "llms.txt Machine Summary", "pass", f"/llms.txt present ({len(llms_body)} chars, {parsed_llms['links_count']} links){suffix}"), full_meta
+    trap_note = " (/llms-full.txt also returns SPA HTML soft-200 shell)" if full_trap else ""
+    return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", f"/llms.txt not found or empty{trap_note}"), full_meta
+
+
 def _fetch(url: str, timeout: int = 12, user_agent: str | None = None) -> tuple[int, dict[str, str], str]:
     req = urllib.request.Request(
         url,
@@ -382,14 +408,9 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
         checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"/robots.txt returned HTTP {r_status}"))
 
     l_status, _, l_body = _fetch(f"{origin}/llms.txt", timeout=timeout)
-    if l_status == 200 and len(l_body.strip()) > 80:
-        parsed_llms = parse_llms_txt_document(l_body)
-        if parsed_llms["is_html_fallback"]:
-            checks.append(CheckResult("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt returns HTML fallback instead of plain Markdown"))
-        else:
-            checks.append(CheckResult("llms_txt", "llms.txt Machine Summary", "pass", f"/llms.txt present ({len(l_body)} chars, {parsed_llms['links_count']} links)"))
-    else:
-        checks.append(CheckResult("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt not found or empty"))
+    lf_status, _, lf_body = _fetch(f"{origin}/llms-full.txt", timeout=timeout)
+    llms_check, llms_full_meta = evaluate_llms_endpoints(l_status, l_body, lf_status, lf_body)
+    checks.append(llms_check)
 
     s_status, _, s_body = _fetch(f"{origin}/sitemap.xml", timeout=timeout)
     if s_status == 200 and "<loc>" in s_body:
@@ -407,6 +428,7 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
         "passed": passed,
         "total": len(checks),
         "checks": [asdict(c) for c in checks],
+        "llms_full_txt": llms_full_meta,
     }
 
 

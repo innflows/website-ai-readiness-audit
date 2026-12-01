@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/innflows/website-ai-readiness-audit"
 url: "https://www.npmjs.com/package/@innflows/ai-readiness-audit"
 license: MIT
-version: "0.3.1"
-date-released: "2026-11-28"
+version: "0.3.2"
+date-released: "2026-12-01"
 keywords:
   - generative-engine-optimization
   - answer-engine-optimization

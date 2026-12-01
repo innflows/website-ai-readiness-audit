@@ -7,6 +7,7 @@ const {
   inspectHtmlDocument,
   extractSchemaGraphFromHtml,
   parseLlmsTxtDocument,
+  evaluateLlmsEndpoints,
   detectWafChallenge,
   handleMcpRequest,
 } = await import("../bin/cli.mjs");
@@ -110,7 +111,7 @@ test("handleMcpRequest exposes all 5 GEO/AEO tools and executes audit_website_ai
     params: { protocolVersion: "2024-11-05" },
   });
   assert.equal(initReply.result.serverInfo.name, "@innflows/ai-readiness-audit");
-  assert.equal(initReply.result.serverInfo.version, "0.3.1");
+  assert.equal(initReply.result.serverInfo.version, "0.3.2");
 
   const listReply = await handleMcpRequest({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const names = listReply.result.tools.map((t) => t.name);
@@ -143,4 +144,24 @@ test("handleMcpRequest exposes all 5 GEO/AEO tools and executes audit_website_ai
   );
   assert.equal(callReply.result.isError, false);
   assert.ok(callReply.result.content[0].text.includes("Score: 100/100"));
+});
+
+test("evaluateLlmsEndpoints detects /llms-full.txt presence and SPA HTML soft-200 shells", () => {
+  const llmsMd = "# Innflows\n\n> GEO & AEO Platform\n\n## Docs\n- [Platform](https://www.innflows.com/platform): Overview\n" + " ".repeat(60);
+  const fullMd = "# Innflows Full Specification\n\n> Complete product & pricing spec\n\n## Pricing\nStarter $99/mo, Pro $399/mo\n" + " ".repeat(60);
+  const spaShell = "<!doctype html><html><body><div id='app'></div></body></html>" + " ".repeat(60);
+
+  const bothOk = evaluateLlmsEndpoints(200, llmsMd, 200, fullMd);
+  assert.equal(bothOk.check.status, "pass");
+  assert.ok(bothOk.check.detail.includes("+ /llms-full.txt"));
+  assert.equal(bothOk.llms_full_txt.present, true);
+
+  const full404 = evaluateLlmsEndpoints(200, llmsMd, 404, "Not Found");
+  assert.equal(full404.check.status, "pass");
+  assert.equal(full404.llms_full_txt.present, false);
+
+  const fullTrap = evaluateLlmsEndpoints(200, llmsMd, 200, spaShell);
+  assert.equal(fullTrap.check.status, "warn");
+  assert.equal(fullTrap.llms_full_txt.is_html_fallback, true);
+  assert.ok(fullTrap.check.detail.includes("SPA HTML soft-200 shell"));
 });

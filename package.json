@@ -1,6 +1,6 @@
 {
   "name": "@innflows/ai-readiness-audit",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Zero-dependency GEO & AEO Website AI-Readiness CLI, Node SDK, GitHub Action & 5-Tool MCP Server: audit SSR/meta signals, probe live AI crawler WAF blocks, validate or generate /llms.txt, inspect Schema.org @id graphs, and benchmark sites — by Innflows (www.innflows.com).",
   "type": "module",
   "main": "./bin/cli.mjs",
@@ -47,6 +47,7 @@
     "ai-visibility",
     "llms-txt",
     "llms.txt",
+    "llms-full.txt",
     "robots-txt",
     "ai-crawlers",
     "schema-org",

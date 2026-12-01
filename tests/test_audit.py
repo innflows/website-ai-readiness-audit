@@ -1,6 +1,7 @@
 import unittest
 from ai_readiness_audit import (
     detect_waf_challenge,
+    evaluate_llms_endpoints,
     extract_schema_graph_from_html,
     inspect_html_document,
     parse_llms_txt_document,
@@ -69,6 +70,18 @@ class TestAIReadinessAudit(unittest.TestCase):
             detect_waf_challenge(403, {"cf-mitigated": "challenge"}, "Just a moment..."),
             "cloudflare_challenge_header",
         )
+
+
+    def test_evaluate_llms_endpoints_full_and_spa_trap(self) -> None:
+        llms_md = "# Innflows\n> GEO platform\n## Core\n- [Home](https://www.innflows.com): Official site\n" + (" " * 60)
+        full_md = "# Innflows Full Specification\n> Complete product, FLOWS model, and pricing specification for AI search crawlers\n## Pricing\nStarter $99/mo, Pro $399/mo\n"
+        spa = "<!doctype html><html><body><div id='root'></div></body></html>"
+        chk, meta = evaluate_llms_endpoints(200, llms_md, 200, full_md)
+        self.assertEqual(chk.status, "pass")
+        self.assertTrue(meta["present"])
+        chk_trap, meta_trap = evaluate_llms_endpoints(200, llms_md, 200, spa)
+        self.assertEqual(chk_trap.status, "warn")
+        self.assertTrue(meta_trap["is_html_fallback"])
 
 
 if __name__ == "__main__":
