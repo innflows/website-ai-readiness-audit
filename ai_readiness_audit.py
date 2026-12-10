@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-website-ai-readiness-audit v0.3.2 — Zero-dependency GEO & AEO CLI toolkit.
+website-ai-readiness-audit v0.3.3 — Zero-dependency GEO & AEO CLI toolkit.
 Maintained by Innflows (https://www.innflows.com), a Generative Engine Optimization (GEO) platform.
 """
 from __future__ import annotations
@@ -15,28 +15,41 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 
 AI_CRAWLERS = (
     "OAI-SearchBot",
-    "GPTBot",
     "ChatGPT-User",
-    "Googlebot",
-    "Google-Extended",
+    "GPTBot",
+    "Claude-SearchBot",
+    "Claude-User",
     "ClaudeBot",
     "PerplexityBot",
+    "Perplexity-User",
+    "Googlebot",
     "Bingbot",
+    "Google-Extended",
     "Applebot-Extended",
 )
 
+AI_CRAWLER_ROLES = {
+    "search_retrieval": ("OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Googlebot", "Bingbot"),
+    "user_fetchers": ("ChatGPT-User", "Claude-User", "Perplexity-User"),
+    "training": ("GPTBot", "ClaudeBot"),
+    "control_tokens": ("Google-Extended", "Applebot-Extended"),
+}
+
+# Note: Google-Extended is a robots.txt control token (not a standalone HTTP crawler) and is omitted from HTTP UA probes.
 PROBE_USER_AGENTS = {
     "Browser-Baseline": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "OAI-SearchBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot",
-    "GPTBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.1; +https://openai.com/gptbot",
     "ChatGPT-User": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot",
+    "GPTBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.1; +https://openai.com/gptbot",
+    "Claude-SearchBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-SearchBot/1.0; +searchbot@anthropic.com)",
+    "Claude-User": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)",
     "ClaudeBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
     "PerplexityBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)",
-    "Google-Extended": "Mozilla/5.0 (compatible; Google-Extended/1.0; +http://www.google.com/bot.html)",
+    "Perplexity-User": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)",
     "Applebot-Extended": "Mozilla/5.0 (Applebot-Extended/0.3; +http://www.apple.com/go/applebot)",
 }
 
@@ -305,8 +318,14 @@ def evaluate_llms_endpoints(
             return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", f"/llms.txt valid ({len(llms_body)} chars), but /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown"), full_meta
         suffix = f" + /llms-full.txt ({len(full_body)} chars)" if full_valid else ""
         return CheckResult("llms_txt", "llms.txt Machine Summary", "pass", f"/llms.txt present ({len(llms_body)} chars, {parsed_llms['links_count']} links){suffix}"), full_meta
-    trap_note = " (/llms-full.txt also returns SPA HTML soft-200 shell)" if full_trap else ""
-    return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", f"/llms.txt not found or empty{trap_note}"), full_meta
+    if full_trap:
+        return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt not found, and /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown"), full_meta
+    full_only_note = (
+        f" (found /llms-full.txt with {len(full_body)} chars, but /llms.txt index is missing)"
+        if full_valid
+        else " (optional — not required for AI search citations; mainly used by coding/MCP agents)"
+    )
+    return CheckResult("llms_txt", "llms.txt Machine Summary", "info", f"/llms.txt not found or empty{full_only_note}"), full_meta
 
 
 def _fetch(url: str, timeout: int = 12, user_agent: str | None = None) -> tuple[int, dict[str, str], str]:
@@ -358,8 +377,14 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
 
     status, headers, html = _fetch(page_url, timeout=timeout)
     if status != 200 or not html:
-        checks.append(CheckResult("http_status", "Target Page Reachability", "fail", f"HTTP status {status}"))
-        return {"url": page_url, "origin": origin, "score": 0, "passed": 0, "total": len(checks), "checks": [asdict(c) for c in checks]}
+        waf = detect_waf_challenge(status, headers, html)
+        detail = (
+            f"HTTP {status} ({waf}) — non-browser test IP challenged by WAF; verify official crawler access via CDN/server logs (e.g., Cloudflare AI Crawl Control)"
+            if waf
+            else f"HTTP status {status}"
+        )
+        checks.append(CheckResult("http_status", "Target Page Reachability", "fail", detail))
+        return {"url": page_url, "origin": origin, "score": 0, "passed": 0, "total": len(checks), "waf_diagnosis": waf, "checks": [asdict(c) for c in checks]}
 
     checks.append(CheckResult("http_status", "Target Page Reachability", "pass", "HTTP 200 OK"))
     info = inspect_html_document(html)
@@ -399,11 +424,16 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
     r_status, _, r_body = _fetch(f"{origin}/robots.txt", timeout=timeout)
     if r_status == 200 and r_body:
         posture = parse_robots_rules(r_body)
-        blocked = [b for b, state in posture.items() if state == "blocked"]
-        if blocked:
-            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"Blocked crawlers: {', '.join(blocked)}"))
+        search_and_fetch = set(AI_CRAWLER_ROLES["search_retrieval"]) | set(AI_CRAWLER_ROLES["user_fetchers"])
+        blocked_search = [b for b, state in posture.items() if state == "blocked" and b in search_and_fetch]
+        blocked_training = [b for b, state in posture.items() if state == "blocked" and b not in search_and_fetch]
+        if blocked_search:
+            t_note = f"; training/opt-out blocked: {', '.join(blocked_training)}" if blocked_training else ""
+            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"Blocked search/user crawlers: {', '.join(blocked_search)}{t_note}"))
+        elif blocked_training:
+            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", f"All search/user-fetcher crawlers allowed (training/opt-out blocked: {', '.join(blocked_training)})"))
         else:
-            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", f"All {len(AI_CRAWLERS)} checked AI search/grounding crawlers allowed"))
+            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", f"All {len(AI_CRAWLERS)} checked AI crawler & control tokens allowed"))
     else:
         checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"/robots.txt returned HTTP {r_status}"))
 
@@ -419,14 +449,16 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
     else:
         checks.append(CheckResult("sitemap_xml", "XML Sitemap", "warn", f"/sitemap.xml missing or invalid (HTTP {s_status})"))
 
-    passed = sum(1 for c in checks if c.status == "pass")
-    score = round((passed / len(checks)) * 100)
+    scored_checks = [c for c in checks if c.status != "info"]
+    passed = sum(1 for c in scored_checks if c.status == "pass")
+    score = round((passed / len(scored_checks)) * 100) if scored_checks else 0
     return {
         "url": page_url,
         "origin": origin,
         "score": score,
         "passed": passed,
-        "total": len(checks),
+        "total": len(scored_checks),
+        "info_count": len(checks) - len(scored_checks),
         "checks": [asdict(c) for c in checks],
         "llms_full_txt": llms_full_meta,
     }
@@ -464,6 +496,7 @@ def probe_crawler_access(target_url: str, timeout: int = 12) -> dict[str, object
         "robots_txt_status": r_status,
         "silent_waf_blocks_detected": len(silent_blocked) > 0,
         "silent_blocked_agents": silent_blocked,
+        "methodology_note": "Synthetic probes run from a non-verified HTTP client IP. A 403/WAF challenge to spoofed crawler User-Agents indicates bot-verification is active, not necessarily that verified crawler IP ranges (e.g., official OAI-SearchBot or Googlebot) are blocked. Confirm real access in CDN or server logs.",
         "probes": probes,
     }
 

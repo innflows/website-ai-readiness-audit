@@ -18,7 +18,7 @@ export const MCP_TOOLS = [
   {
     name: "audit_website_ai_readiness",
     description:
-      "Run a comprehensive 9-check Generative Engine Optimization (GEO / AEO) technical readiness audit on a single public webpage URL. Use this first for an overall 0-100 readiness score covering HTTP reachability, noindex directives, initial SSR HTML text extractability, canonical/meta tags, Schema.org JSON-LD presence, /robots.txt AI crawler rules, /llms.txt, and /sitemap.xml. For live WAF/Cloudflare bot-blocking tests, deep llms.txt generation, or multi-site comparisons, use the specialized tools in this server.",
+      "Run a comprehensive Generative Engine Optimization (GEO / AEO) technical readiness audit on a single public webpage URL. Evaluates HTTP reachability (with WAF challenge diagnosis), noindex directives, initial HTML text extractability, canonical/meta tags, Schema.org JSON-LD presence, /robots.txt posture across 12 AI search, user-fetcher, training, and control tokens (separating search retrieval from training opt-outs), optional /llms.txt (including SPA soft-200 detection), and /sitemap.xml.",
     inputSchema: {
       type: "object",
       properties: {
@@ -45,7 +45,7 @@ export const MCP_TOOLS = [
   {
     name: "probe_ai_crawler_access",
     description:
-      "Simulate live HTTP requests with real AI search crawler User-Agent headers (OAI-SearchBot, GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot, Google-Extended, Applebot-Extended) alongside a browser baseline to detect silent WAF, CDN, or Cloudflare bot challenges that block AI retrievers even when /robots.txt allows them. Use this when diagnosing why AI search engines fail to fetch or cite an otherwise indexable page.",
+      "Run synthetic HTTP requests with AI crawler User-Agent headers (OAI-SearchBot, ChatGPT-User, GPTBot, Claude-SearchBot, Claude-User, ClaudeBot, PerplexityBot, Perplexity-User, Applebot-Extended) alongside a browser baseline to inspect non-browser WAF/CDN challenge behavior against /robots.txt posture. Note: 403 challenges from an unverified IP indicate active bot verification rather than proof that verified crawler IPs are blocked; confirm real hits in CDN/server logs.",
     inputSchema: {
       type: "object",
       properties: {

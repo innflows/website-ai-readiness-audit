@@ -7,6 +7,7 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import {
   AI_CRAWLERS,
+  AI_CRAWLER_ROLES,
   PKG_VERSION,
   PROBE_USER_AGENTS,
   detectWafChallenge,
@@ -21,6 +22,7 @@ import { MCP_TOOLS, handleMcpRequest, startMcpStdioServer } from "./mcp.mjs";
 
 export {
   AI_CRAWLERS,
+  AI_CRAWLER_ROLES,
   PKG_VERSION,
   PROBE_USER_AGENTS,
   detectWafChallenge,
@@ -133,13 +135,25 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
   const checks = [];
   const page = await fetchResource(pageUrl, timeoutSec);
   if (page.status !== 200 || !page.body) {
+    const wafReason = detectWafChallenge(page.status, page.headers, page.body);
+    const detail = wafReason
+      ? `HTTP ${page.status} (${wafReason}) — non-browser test IP challenged by WAF; verify official crawler access via CDN/server logs (e.g., Cloudflare AI Crawl Control)`
+      : `HTTP status ${page.status}`;
     checks.push({
       id: "http_status",
       name: "Target Page Reachability",
       status: "fail",
-      detail: `HTTP status ${page.status}`,
+      detail,
     });
-    return { url: pageUrl, origin, score: 0, passed: 0, total: checks.length, checks };
+    return {
+      url: pageUrl,
+      origin,
+      score: 0,
+      passed: 0,
+      total: checks.length,
+      waf_diagnosis: wafReason,
+      checks,
+    };
   }
 
   checks.push({ id: "http_status", name: "Target Page Reachability", status: "pass", detail: "HTTP 200 OK" });
@@ -233,22 +247,34 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
 
   if (robotsRes.status === 200 && robotsRes.body) {
     const posture = parseRobotsRules(robotsRes.body);
-    const blocked = Object.entries(posture)
-      .filter(([, state]) => state === "blocked")
+    const searchAndFetch = new Set([...AI_CRAWLER_ROLES.search_retrieval, ...AI_CRAWLER_ROLES.user_fetchers]);
+    const blockedSearch = Object.entries(posture)
+      .filter(([bot, state]) => state === "blocked" && searchAndFetch.has(bot))
       .map(([bot]) => bot);
-    if (blocked.length > 0) {
+    const blockedTraining = Object.entries(posture)
+      .filter(([bot, state]) => state === "blocked" && !searchAndFetch.has(bot))
+      .map(([bot]) => bot);
+    if (blockedSearch.length > 0) {
+      const trainingNote = blockedTraining.length > 0 ? `; training/opt-out blocked: ${blockedTraining.join(", ")}` : "";
       checks.push({
         id: "ai_crawlers",
         name: "AI Crawler Access (robots.txt)",
         status: "warn",
-        detail: `Blocked crawlers: ${blocked.join(", ")}`,
+        detail: `Blocked search/user crawlers: ${blockedSearch.join(", ")}${trainingNote}`,
+      });
+    } else if (blockedTraining.length > 0) {
+      checks.push({
+        id: "ai_crawlers",
+        name: "AI Crawler Access (robots.txt)",
+        status: "pass",
+        detail: `All search/user-fetcher crawlers allowed (training/opt-out blocked: ${blockedTraining.join(", ")})`,
       });
     } else {
       checks.push({
         id: "ai_crawlers",
         name: "AI Crawler Access (robots.txt)",
         status: "pass",
-        detail: `All ${AI_CRAWLERS.length} checked AI search/grounding crawlers allowed`,
+        detail: `All ${AI_CRAWLERS.length} checked AI crawler & control tokens allowed`,
       });
     }
   } else {
@@ -280,14 +306,16 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
     });
   }
 
-  const passed = checks.filter((c) => c.status === "pass").length;
-  const score = Math.round((passed / checks.length) * 100);
+  const scoredChecks = checks.filter((c) => c.status !== "info");
+  const passed = scoredChecks.filter((c) => c.status === "pass").length;
+  const score = scoredChecks.length > 0 ? Math.round((passed / scoredChecks.length) * 100) : 0;
   return {
     url: pageUrl,
     origin,
     score,
     passed,
-    total: checks.length,
+    total: scoredChecks.length,
+    info_count: checks.length - scoredChecks.length,
     checks,
     llms_full_txt: llmsEval.llms_full_txt,
     platform: "https://www.innflows.com/platform/website-ai-audit",
@@ -334,6 +362,8 @@ export async function probeCrawlerAccess(targetUrl, timeoutSec = 12) {
     baseline_visible_chars: baseline ? baseline.visible_text_chars : 0,
     silent_waf_blocks_detected: silentBlockedAgents.length > 0,
     silent_blocked_agents: silentBlockedAgents,
+    methodology_note:
+      "Synthetic probes run from a non-verified HTTP client IP. A 403/WAF challenge to spoofed crawler User-Agents indicates bot-verification is active, not necessarily that verified crawler IP ranges (e.g., official OAI-SearchBot or Googlebot) are blocked. Confirm real access in CDN or server logs.",
     probes: probeResults,
     platform: "https://www.innflows.com/platform/website-ai-audit",
   };
@@ -639,24 +669,27 @@ export function formatProbeText(probeReport) {
   const lines = [
     "",
     `AI Crawler Live HTTP & WAF Probe — ${probeReport.url}`,
-    "=".repeat(78),
-    `${"Agent".padEnd(20)} | ${"robots.txt".padEnd(15)} | ${"HTTP".padEnd(6)} | ${"SSR Chars".padEnd(10)} | Diagnosis`,
-    "-".repeat(78),
+    "=".repeat(82),
+    `${"Agent".padEnd(20)} | ${"robots.txt".padEnd(15)} | ${"HTTP".padEnd(6)} | ${"HTML Chars".padEnd(10)} | Diagnosis`,
+    "-".repeat(82),
   ];
   for (const p of probeReport.probes) {
     const diag = p.silent_waf_block
-      ? `SILENT WAF BLOCK (${p.waf_diagnosis || `HTTP ${p.http_status}`})`
+      ? `WAF CHALLENGE / NON-200 (${p.waf_diagnosis || `HTTP ${p.http_status}`})`
       : p.waf_diagnosis || "OK";
     lines.push(
       `${p.agent.padEnd(20)} | ${String(p.robots_txt_posture).padEnd(15)} | ${String(p.http_status).padEnd(6)} | ${String(p.visible_text_chars).padEnd(10)} | ${diag}`
     );
   }
-  lines.push("-".repeat(78));
+  lines.push("-".repeat(82));
   lines.push(
     probeReport.silent_waf_blocks_detected
-      ? `Result: WARN — Silent WAF/CDN blocks detected for: ${probeReport.silent_blocked_agents.join(", ")}`
-      : "Result: PASS — Live HTTP responses match /robots.txt posture across all probed AI crawlers."
+      ? `Result: INFO/WARN — Non-browser probe challenged for: ${probeReport.silent_blocked_agents.join(", ")}`
+      : "Result: PASS — Live HTTP responses match /robots.txt posture across all probed User-Agents."
   );
+  if (probeReport.methodology_note) {
+    lines.push(`Note: ${probeReport.methodology_note}`);
+  }
   lines.push("");
   return lines.join("\n");
 }

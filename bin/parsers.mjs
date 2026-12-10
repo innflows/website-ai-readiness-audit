@@ -5,29 +5,42 @@
 
 export const AI_CRAWLERS = [
   "OAI-SearchBot",
-  "GPTBot",
   "ChatGPT-User",
-  "Googlebot",
-  "Google-Extended",
+  "GPTBot",
+  "Claude-SearchBot",
+  "Claude-User",
   "ClaudeBot",
   "PerplexityBot",
+  "Perplexity-User",
+  "Googlebot",
   "Bingbot",
+  "Google-Extended",
   "Applebot-Extended",
 ];
 
+export const AI_CRAWLER_ROLES = {
+  search_retrieval: ["OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Googlebot", "Bingbot"],
+  user_fetchers: ["ChatGPT-User", "Claude-User", "Perplexity-User"],
+  training: ["GPTBot", "ClaudeBot"],
+  control_tokens: ["Google-Extended", "Applebot-Extended"],
+};
+
+// Note: Google-Extended is a robots.txt control token (not a standalone HTTP crawler) and is omitted from HTTP UA probes.
 export const PROBE_USER_AGENTS = {
   "Browser-Baseline":
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   "OAI-SearchBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot",
-  GPTBot: "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.1; +https://openai.com/gptbot",
   "ChatGPT-User": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot",
+  GPTBot: "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.1; +https://openai.com/gptbot",
+  "Claude-SearchBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-SearchBot/1.0; +searchbot@anthropic.com)",
+  "Claude-User": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)",
   ClaudeBot: "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
   PerplexityBot: "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)",
-  "Google-Extended": "Mozilla/5.0 (compatible; Google-Extended/1.0; +http://www.google.com/bot.html)",
+  "Perplexity-User": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)",
   "Applebot-Extended": "Mozilla/5.0 (Applebot-Extended/0.3; +http://www.apple.com/go/applebot)",
 };
 
-export const PKG_VERSION = "0.3.2";
+export const PKG_VERSION = "0.3.3";
 
 export function parseRobotsRules(robotsTxt) {
   const groups = [];
@@ -334,13 +347,26 @@ export function evaluateLlmsEndpoints(llmsStatus, llmsBody, fullStatus = 0, full
     };
   }
 
-  const trapSuffix = fullHtmlTrap ? " (/llms-full.txt also returns SPA HTML soft-200 shell)" : fullValid ? ` (found /llms-full.txt with ${rawFull.length} chars, but /llms.txt index is missing)` : "";
+  if (fullHtmlTrap) {
+    return {
+      check: {
+        id: "llms_txt",
+        name: "llms.txt Machine Summary",
+        status: "warn",
+        detail: "/llms.txt not found, and /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown",
+      },
+      llms_full_txt: fullMeta,
+    };
+  }
+  const fullOnlyNote = fullValid
+    ? ` (found /llms-full.txt with ${rawFull.length} chars, but /llms.txt index is missing)`
+    : " (optional — not required for AI search citations; mainly used by coding/MCP agents)";
   return {
     check: {
       id: "llms_txt",
       name: "llms.txt Machine Summary",
-      status: "warn",
-      detail: `/llms.txt not found or empty${trapSuffix}`,
+      status: "info",
+      detail: `/llms.txt not found or empty${fullOnlyNote}`,
     },
     llms_full_txt: fullMeta,
   };

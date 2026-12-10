@@ -3,6 +3,9 @@ import test from "node:test";
 
 process.env.AI_AUDIT_IMPORT_ONLY = "1";
 const {
+  AI_CRAWLERS,
+  AI_CRAWLER_ROLES,
+  PROBE_USER_AGENTS,
   parseRobotsRules,
   inspectHtmlDocument,
   extractSchemaGraphFromHtml,
@@ -12,18 +15,30 @@ const {
   handleMcpRequest,
 } = await import("../bin/cli.mjs");
 
-test("parseRobotsRules detects blocked AI crawlers vs allowed", () => {
+test("parseRobotsRules detects blocked AI crawlers vs allowed across 12 tokens and excludes Google-Extended from HTTP probes", () => {
   const txt = [
     "User-agent: GPTBot",
+    "Disallow: /",
+    "",
+    "User-agent: ClaudeBot",
     "Disallow: /",
     "",
     "User-agent: *",
     "Allow: /",
   ].join("\n");
   const res = parseRobotsRules(txt);
+  assert.equal(AI_CRAWLERS.length, 12);
   assert.equal(res["GPTBot"], "blocked");
+  assert.equal(res["ClaudeBot"], "blocked");
   assert.equal(res["OAI-SearchBot"], "allowed");
+  assert.equal(res["Claude-SearchBot"], "allowed");
+  assert.equal(res["Claude-User"], "allowed");
+  assert.equal(res["Perplexity-User"], "allowed");
   assert.equal(res["Google-Extended"], "allowed");
+  assert.ok(AI_CRAWLER_ROLES.search_retrieval.includes("Claude-SearchBot"));
+  assert.ok(AI_CRAWLER_ROLES.user_fetchers.includes("Perplexity-User"));
+  assert.ok("Claude-SearchBot" in PROBE_USER_AGENTS);
+  assert.ok(!("Google-Extended" in PROBE_USER_AGENTS));
 });
 
 test("inspectHtmlDocument & extractSchemaGraphFromHtml detect @id entities, sameAs, and dangling #id refs", () => {
@@ -111,7 +126,7 @@ test("handleMcpRequest exposes all 5 GEO/AEO tools and executes audit_website_ai
     params: { protocolVersion: "2024-11-05" },
   });
   assert.equal(initReply.result.serverInfo.name, "@innflows/ai-readiness-audit");
-  assert.equal(initReply.result.serverInfo.version, "0.3.2");
+  assert.equal(initReply.result.serverInfo.version, "0.3.3");
 
   const listReply = await handleMcpRequest({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const names = listReply.result.tools.map((t) => t.name);
@@ -164,4 +179,8 @@ test("evaluateLlmsEndpoints detects /llms-full.txt presence and SPA HTML soft-20
   assert.equal(fullTrap.check.status, "warn");
   assert.equal(fullTrap.llms_full_txt.is_html_fallback, true);
   assert.ok(fullTrap.check.detail.includes("SPA HTML soft-200 shell"));
+
+  const absent = evaluateLlmsEndpoints(404, "Not Found", 404, "Not Found");
+  assert.equal(absent.check.status, "info");
+  assert.ok(absent.check.detail.includes("optional"));
 });

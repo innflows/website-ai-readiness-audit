@@ -1,5 +1,7 @@
 import unittest
 from ai_readiness_audit import (
+    AI_CRAWLERS,
+    PROBE_USER_AGENTS,
     detect_waf_challenge,
     evaluate_llms_endpoints,
     extract_schema_graph_from_html,
@@ -22,9 +24,15 @@ class TestAIReadinessAudit(unittest.TestCase):
         Allow: /
         """
         posture = parse_robots_rules(txt)
+        self.assertEqual(len(AI_CRAWLERS), 12)
         self.assertEqual(posture["GPTBot"], "blocked")
         self.assertEqual(posture["OAI-SearchBot"], "allowed")
+        self.assertEqual(posture["Claude-SearchBot"], "allowed")
+        self.assertEqual(posture["Claude-User"], "allowed")
+        self.assertEqual(posture["Perplexity-User"], "allowed")
         self.assertEqual(posture["Googlebot"], "allowed")
+        self.assertIn("Claude-SearchBot", PROBE_USER_AGENTS)
+        self.assertNotIn("Google-Extended", PROBE_USER_AGENTS)
 
     def test_html_inspector_and_schema_graph(self) -> None:
         html = """<!doctype html>
@@ -82,6 +90,9 @@ class TestAIReadinessAudit(unittest.TestCase):
         chk_trap, meta_trap = evaluate_llms_endpoints(200, llms_md, 200, spa)
         self.assertEqual(chk_trap.status, "warn")
         self.assertTrue(meta_trap["is_html_fallback"])
+        chk_missing, _ = evaluate_llms_endpoints(404, "Not Found", 404, "Not Found")
+        self.assertEqual(chk_missing.status, "info")
+        self.assertIn("optional", chk_missing.detail)
 
 
 if __name__ == "__main__":
