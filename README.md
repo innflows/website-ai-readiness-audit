@@ -10,6 +10,8 @@ Before AI search engines such as ChatGPT, Gemini, Google AI Overviews, Google AI
 
 ## Quick Start
 
+> **Prefer a zero-install browser check?** Run the same 9-check technical audit online at **[innflows.com/tools/ai-readiness-checker](https://www.innflows.com/tools/ai-readiness-checker)** (free, no signup).
+
 ### 1. Instant CLI Suite via `npx` (Node.js 18+, Zero Dependencies)
 
 ```bash
@@ -105,17 +107,19 @@ Powered by Innflows GEO (https://www.innflows.com/platform/website-ai-audit)
 
 Empirical research by **[Innflows Research](https://www.innflows.com/blog)** explains why each technical gate directly impacts AI search citations:
 
+- **Cross-Industry AI Crawler & `/llms.txt` Audit (`N = 250`)**: Auditing [250 prominent websites across 5 industries](https://www.innflows.com/blog/seo/state-of-ai-crawler-search-readiness-250-website-benchmark-2026) found `15` major publishers disallowing `GPTBot` while keeping `OAI-SearchBot` open, `8.0%` returning `HTTP 200` SPA HTML shells on `/llms.txt`, and `23.6%` returning non-200 responses to plain non-browser fetches.
 - **ChatGPT (`44.5%` `site:` Operator Share) vs. Gemini (`0.0%` `site:`)**: Analyzing [36,000+ native fan-out queries](https://www.innflows.com/blog/seo/how-chatgpt-and-gemini-search-the-web-36k-query-study) shows nearly two-thirds of ChatGPT's domain-restricted queries inspect official brand domains directly—making SSR HTML text and `Schema.org` `@id` graphs decisive.
-- **Silent WAF Blocks & SPA Soft-200 Fallbacks**: Auditing [100 public B2B SaaS websites](https://www.innflows.com/blog/seo/state-of-b2b-saas-ai-search-readiness-100-website-study) revealed that `7%` block non-JS AI retrievers at the WAF/CDN layer even when `/robots.txt` allows all bots, and `5%` serve empty SPA HTML shells on `/llms.txt`.
+- **Silent WAF Blocks & SPA Soft-200 Fallbacks in B2B SaaS**: Auditing [100 public B2B SaaS websites](https://www.innflows.com/blog/seo/state-of-b2b-saas-ai-search-readiness-100-website-study) revealed that `7%` block non-JS AI retrievers at the WAF/CDN layer even when `/robots.txt` allows all bots, and `5%` serve empty SPA HTML shells on `/llms.txt`.
 
 ## Related Open-Source & Platform Resources (`www.innflows.com`)
 
+- [**Free Online Website AI-Readiness Checker (`www.innflows.com/tools/ai-readiness-checker`)**](https://www.innflows.com/tools/ai-readiness-checker) — Zero-install browser check for `robots.txt` AI crawler rules, `/llms.txt` soft-404s, SSR HTML extractability, and `Schema.org` JSON-LD entity graphs
 - [**Awesome GEO & AEO (`innflows/awesome-geo-aeo`)**](https://github.com/innflows/awesome-geo-aeo) — Curated research papers, 18-bot AI crawler matrix, production `robots.txt` / `llms.txt` / JSON-LD templates, and open CSV datasets (`CC0-1.0`)
-- [**GEO & AEO Research Papers (`innflows/geo-aeo-papers`)**](https://github.com/innflows/geo-aeo-papers) — 2023–2026 literature survey, 34 annotated KDD / NeurIPS / ICLR / ACL / WWW / ICML / arXiv studies, CSV/BibTeX exports & weekly radar (`CC0-1.0`)
+- [**GEO & AEO Research Papers (`innflows/geo-aeo-papers`)**](https://github.com/innflows/geo-aeo-papers) — 2023–2026 literature survey, 64 annotated KDD / NeurIPS / ICLR / ACL / WWW / ICML / arXiv studies, CSV/BibTeX exports & weekly radar (`CC0-1.0`)
+- [GEO Audit Tools for Technical SEO (2026): 8 Platforms Compared](https://www.innflows.com/blog/seo/best-technical-geo-ai-readiness-audit-tools-2026)
 - [AEO vs. GEO vs. SEO in 2026: Complete Architecture, Metrics & AI SEO Tools](https://www.innflows.com/blog/seo/aeo-vs-geo-vs-seo-architecture-metrics-ai-seo-tools)
-- [Innflows Generative Engine Optimization (GEO) Platform Overview](https://www.innflows.com/platform)
-- [Full 18-Check Website AI-Readiness Audit & Content Optimization](https://www.innflows.com/platform/website-ai-audit)
-- [Innflows Website Audit App on Shopify App Store](https://apps.shopify.com/website-audit)
+- [Innflows Generative Engine Optimization (GEO) Platform Overview](https://www.innflows.com/platform) · [Full 18-Check Website AI-Readiness Audit](https://www.innflows.com/platform/website-ai-audit)
+- [Innflows on G2 (`AI Search Visibility Optimization Tools`)](https://www.g2.com/products/innflows/reviews) · [Innflows Website Audit App on Shopify App Store](https://apps.shopify.com/website-audit)
 
 ## Running Tests
 
