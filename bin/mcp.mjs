@@ -18,7 +18,7 @@ export const MCP_TOOLS = [
   {
     name: "audit_website_ai_readiness",
     description:
-      "Run a comprehensive Generative Engine Optimization (GEO / AEO) technical readiness audit on a single public webpage URL. Evaluates HTTP reachability (with WAF challenge diagnosis), noindex directives, initial HTML text extractability, canonical/meta tags, Schema.org JSON-LD presence, /robots.txt posture across 12 AI search, user-fetcher, training, and control tokens (separating search retrieval from training opt-outs), optional /llms.txt (including SPA soft-200 detection), and /sitemap.xml.",
+      "Run a comprehensive AgentReady v2.0.1 & GEO/AEO technical readiness audit (11 deterministic checks) on a single public webpage URL. Evaluates HTTP reachability (with WAF & 429 Retry-After diagnosis), noindex directives, initial SSR HTML text extractability (AR-READ-01), accurate HTTP 404 / soft-404 status (AR-READ-02), canonical/meta tags, Schema.org JSON-LD (AR-READ-08), /robots.txt posture across 12 AI crawlers and control tokens (AR-FIND-01), /llms.txt & /llms-full.txt with explicit HTML/HTTP Link discovery check (AR-READ-06/07), /sitemap.xml (AR-FIND-03), and optional /.well-known/ai-catalog.json (AR-FIND-04).",
     inputSchema: {
       type: "object",
       properties: {

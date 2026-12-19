@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-website-ai-readiness-audit v0.3.3 — Zero-dependency GEO & AEO CLI toolkit.
+website-ai-readiness-audit v0.4.0 — Zero-dependency AgentReady v2.0.1 & GEO/AEO CLI toolkit.
 Maintained by Innflows (https://www.innflows.com), a Generative Engine Optimization (GEO) platform.
 """
 from __future__ import annotations
@@ -15,7 +15,20 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 
-VERSION = "0.3.3"
+VERSION = "0.4.0"
+AGENTREADY_SPEC_VERSION = "2.0.1"
+SOFT_404_PROBE_PATH = "/__innflows_404_probe_8f3a1c__"
+
+AGENTREADY_CHECK_MAP: dict[str, tuple[str, str]] = {
+    "http_status": ("AR-FIND-01", "MUST"),
+    "ssr_text": ("AR-READ-01", "MUST"),
+    "soft_404": ("AR-READ-02", "MUST"),
+    "json_ld": ("AR-READ-08", "SHOULD"),
+    "ai_crawlers": ("AR-FIND-01", "MUST"),
+    "llms_txt": ("AR-READ-07", "SHOULD"),
+    "sitemap_xml": ("AR-FIND-03", "SHOULD"),
+    "ai_catalog": ("AR-FIND-04", "MAY"),
+}
 
 AI_CRAWLERS = (
     "OAI-SearchBot",
@@ -58,8 +71,48 @@ PROBE_USER_AGENTS = {
 class CheckResult:
     id: str
     name: str
-    status: str  # "pass" | "warn" | "fail"
+    status: str  # "pass" | "warn" | "fail" | "info"
     detail: str
+    spec_ref: str | None = None
+    spec_level: str | None = None
+
+
+def _make_check(cid: str, name: str, status: str, detail: str) -> CheckResult:
+    spec = AGENTREADY_CHECK_MAP.get(cid)
+    if spec:
+        return CheckResult(cid, name, status, detail, spec[0], spec[1])
+    return CheckResult(cid, name, status, detail)
+
+
+def _is_llms_path(href: str) -> bool:
+    norm = href.strip().lower().split("?", 1)[0].split("#", 1)[0]
+    return norm.endswith("/llms.txt") or norm == "llms.txt" or norm.endswith("/llms-full.txt")
+
+
+def _is_ai_catalog_path(href: str) -> bool:
+    norm = href.strip().lower().split("?", 1)[0].split("#", 1)[0]
+    return (
+        norm.endswith("/.well-known/ai-catalog.json")
+        or norm == ".well-known/ai-catalog.json"
+        or norm.endswith("/.well-known/ard.json")
+        or norm == ".well-known/ard.json"
+    )
+
+
+def parse_http_link_header(header_value: str) -> list[dict[str, object]]:
+    raw = (header_value or "").strip()
+    if not raw:
+        return []
+    entries: list[dict[str, object]] = []
+    for m in re.finditer(r"<([^>]+)>([^,]*)", raw):
+        href = m.group(1).strip()
+        params = m.group(2) or ""
+        rel_m = re.search(r';\s*rel\s*=\s*(?:"([^"]*)"|([^;\s]+))', params, flags=re.IGNORECASE)
+        type_m = re.search(r';\s*type\s*=\s*(?:"([^"]*)"|([^;\s]+))', params, flags=re.IGNORECASE)
+        rel_raw = (rel_m.group(1) or rel_m.group(2) or "").lower() if rel_m else ""
+        ctype = (type_m.group(1) or type_m.group(2) or "").lower() if type_m else ""
+        entries.append({"href": href, "rels": [r for r in rel_raw.split() if r], "type": ctype})
+    return entries
 
 
 class _HTMLInspector(HTMLParser):
@@ -72,6 +125,10 @@ class _HTMLInspector(HTMLParser):
         self.meta_description: str = ""
         self.meta_robots: str = ""
         self.canonical: str = ""
+        self.llms_sources: set[str] = set()
+        self.ai_catalog_linked: bool = False
+        self.ai_catalog_href: str = ""
+        self.markdown_alternate_href: str = ""
         self.json_ld_blocks: list[str] = []
         self._in_json_ld = False
         self._ld_buf: list[str] = []
@@ -95,8 +152,27 @@ class _HTMLInspector(HTMLParser):
                 self.meta_robots = attr_map.get("content", "").strip()
         elif t == "link":
             rels = attr_map.get("rel", "").lower().split()
+            href = attr_map.get("href", "").strip()
+            ctype = attr_map.get("type", "").lower()
             if "canonical" in rels and not self.canonical:
-                self.canonical = attr_map.get("href", "").strip()
+                self.canonical = href
+            if href and _is_llms_path(href):
+                self.llms_sources.add("html_head")
+            if "alternate" in rels and "text/markdown" in ctype and href and not self.markdown_alternate_href:
+                self.markdown_alternate_href = href
+            if "ai-catalog" in rels or "ard" in rels or (href and _is_ai_catalog_path(href)):
+                self.ai_catalog_linked = True
+                if not self.ai_catalog_href and href:
+                    self.ai_catalog_href = href
+        elif t == "a":
+            href = attr_map.get("href", "").strip()
+            if href:
+                if _is_llms_path(href):
+                    self.llms_sources.add("html_anchor")
+                if _is_ai_catalog_path(href):
+                    self.ai_catalog_linked = True
+                    if not self.ai_catalog_href:
+                        self.ai_catalog_href = href
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -224,9 +300,21 @@ def extract_schema_graph_from_html(html: str) -> dict[str, object]:
     }
 
 
-def inspect_html_document(html: str) -> dict[str, object]:
+def inspect_html_document(html: str, link_header: str = "") -> dict[str, object]:
     parser = _HTMLInspector()
     parser.feed(html)
+    for entry in parse_http_link_header(link_header):
+        href = str(entry["href"])
+        rels = list(entry["rels"])  # type: ignore[arg-type]
+        ctype = str(entry["type"])
+        if _is_llms_path(href):
+            parser.llms_sources.add("http_link_header")
+        if "alternate" in rels and "text/markdown" in ctype and not parser.markdown_alternate_href:
+            parser.markdown_alternate_href = href
+        if "ai-catalog" in rels or "ard" in rels or _is_ai_catalog_path(href):
+            parser.ai_catalog_linked = True
+            if not parser.ai_catalog_href:
+                parser.ai_catalog_href = href
     visible_text = re.sub(r"\s+", " ", " ".join(parser.text_chunks)).strip()
     graph = extract_schema_graph_from_html(html)
     return {
@@ -237,7 +325,54 @@ def inspect_html_document(html: str) -> dict[str, object]:
         "visible_text_chars": len(visible_text),
         "schema_types": graph["schema_types"],
         "schema_ids": graph["defined_ids"],
+        "discovery_links": {
+            "llms_linked": len(parser.llms_sources) > 0,
+            "llms_link_sources": sorted(parser.llms_sources),
+            "ai_catalog_linked": parser.ai_catalog_linked,
+            "ai_catalog_href": parser.ai_catalog_href,
+            "markdown_alternate_href": parser.markdown_alternate_href,
+        },
     }
+
+
+def parse_ai_catalog_json(body: str) -> dict[str, object]:
+    trimmed = (body or "").strip()
+    if not trimmed or re.match(r"^(<!doctype\s+html|<html\b)", trimmed, flags=re.IGNORECASE):
+        return {"valid_json": False, "spec_version": "", "entries_count": 0}
+    try:
+        parsed = json.loads(trimmed)
+    except json.JSONDecodeError:
+        return {"valid_json": False, "spec_version": "", "entries_count": 0}
+    if not isinstance(parsed, dict):
+        return {"valid_json": False, "spec_version": "", "entries_count": 0}
+    entries = parsed.get("entries") if isinstance(parsed.get("entries"), list) else parsed.get("resources") if isinstance(parsed.get("resources"), list) else []
+    spec_version = parsed.get("specVersion") if isinstance(parsed.get("specVersion"), str) else ""
+    has_shape = len(entries) > 0 or bool(spec_version) or bool(parsed.get("host"))
+    return {"valid_json": has_shape, "spec_version": spec_version, "entries_count": len(entries)}
+
+
+def evaluate_soft_404_probe(status: int, probe_url: str, final_url: str) -> tuple[CheckResult, dict[str, object]]:
+    redirected = bool(final_url and probe_url and final_url != probe_url)
+    if status in (404, 410):
+        return (
+            _make_check("soft_404", "Accurate HTTP 404 Status", "pass", f"Missing path returned HTTP {status} (accurate non-200 status)"),
+            {"probed": True, "http_status": status, "is_soft_404": False, "redirected": redirected},
+        )
+    if status == 200 and not redirected:
+        return (
+            _make_check("soft_404", "Accurate HTTP 404 Status", "fail", "Missing path returned HTTP 200 (soft-404 shell makes dead URLs appear valid to AI agents)"),
+            {"probed": True, "http_status": status, "is_soft_404": True, "redirected": False},
+        )
+    if status == 200 and redirected:
+        dest = urllib.parse.urlparse(final_url).path or "/"
+        return (
+            _make_check("soft_404", "Accurate HTTP 404 Status", "warn", f"Missing path redirected to {dest} (HTTP 200) instead of returning HTTP 404"),
+            {"probed": True, "http_status": status, "is_soft_404": False, "redirected": True},
+        )
+    return (
+        _make_check("soft_404", "Accurate HTTP 404 Status", "info", f"Could not confirm 404 behavior (probe returned HTTP {status or 'timeout'})"),
+        {"probed": True, "http_status": status, "is_soft_404": False, "redirected": redirected},
+    )
 
 
 def parse_llms_txt_document(content: str) -> dict[str, object]:
@@ -299,7 +434,11 @@ def parse_llms_txt_document(content: str) -> dict[str, object]:
 
 
 def evaluate_llms_endpoints(
-    llms_status: int, llms_body: str, full_status: int = 0, full_body: str = ""
+    llms_status: int,
+    llms_body: str,
+    full_status: int = 0,
+    full_body: str = "",
+    llms_linked: bool | None = None,
 ) -> tuple[CheckResult, dict[str, object]]:
     parsed_full = parse_llms_txt_document(full_body) if full_status == 200 and full_body.strip() else None
     full_trap = bool(full_status == 200 and parsed_full and parsed_full["is_html_fallback"])
@@ -313,19 +452,26 @@ def evaluate_llms_endpoints(
     if llms_status == 200 and len(llms_body.strip()) > 80:
         parsed_llms = parse_llms_txt_document(llms_body)
         if parsed_llms["is_html_fallback"]:
-            return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt returns SPA HTML soft-200 shell instead of plain Markdown"), full_meta
+            return _make_check("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt returns SPA HTML soft-200 shell instead of plain Markdown"), full_meta
         if full_trap:
-            return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", f"/llms.txt valid ({len(llms_body)} chars), but /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown"), full_meta
+            return _make_check("llms_txt", "llms.txt Machine Summary", "warn", f"/llms.txt valid ({len(llms_body)} chars), but /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown"), full_meta
         suffix = f" + /llms-full.txt ({len(full_body)} chars)" if full_valid else ""
-        return CheckResult("llms_txt", "llms.txt Machine Summary", "pass", f"/llms.txt present ({len(llms_body)} chars, {parsed_llms['links_count']} links){suffix}"), full_meta
+        link_note = (
+            "; explicitly linked from page/Link header (AR-READ-06)"
+            if llms_linked is True
+            else '; not linked in page HTML or Link header — add <link rel="alternate" href="/llms.txt"> (AR-READ-06)'
+            if llms_linked is False
+            else ""
+        )
+        return _make_check("llms_txt", "llms.txt Machine Summary", "pass", f"/llms.txt present ({len(llms_body)} chars, {parsed_llms['links_count']} links){suffix}{link_note}"), full_meta
     if full_trap:
-        return CheckResult("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt not found, and /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown"), full_meta
+        return _make_check("llms_txt", "llms.txt Machine Summary", "warn", "/llms.txt not found, and /llms-full.txt returns SPA HTML soft-200 shell instead of 404 or Markdown"), full_meta
     full_only_note = (
         f" (found /llms-full.txt with {len(full_body)} chars, but /llms.txt index is missing)"
         if full_valid
         else " (optional — not required for AI search citations; mainly used by coding/MCP agents)"
     )
-    return CheckResult("llms_txt", "llms.txt Machine Summary", "info", f"/llms.txt not found or empty{full_only_note}"), full_meta
+    return _make_check("llms_txt", "llms.txt Machine Summary", "info", f"/llms.txt not found or empty{full_only_note}"), full_meta
 
 
 def _fetch(url: str, timeout: int = 12, user_agent: str | None = None) -> tuple[int, dict[str, str], str]:
@@ -386,40 +532,46 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
         checks.append(CheckResult("http_status", "Target Page Reachability", "fail", detail))
         return {"url": page_url, "origin": origin, "score": 0, "passed": 0, "total": len(checks), "waf_diagnosis": waf, "checks": [asdict(c) for c in checks]}
 
-    checks.append(CheckResult("http_status", "Target Page Reachability", "pass", "HTTP 200 OK"))
-    info = inspect_html_document(html)
+    checks.append(_make_check("http_status", "Target Page Reachability", "pass", "HTTP 200 OK"))
+    info = inspect_html_document(html, headers.get("link", ""))
+    discovery_links = info["discovery_links"]  # type: ignore[assignment]
 
     robots_combined = f"{info['meta_robots']} {headers.get('x-robots-tag', '')}".lower()
     if "noindex" in robots_combined:
-        checks.append(CheckResult("indexable", "Indexability Directive", "fail", f"Blocked by noindex ({robots_combined.strip()})"))
+        checks.append(_make_check("indexable", "Indexability Directive", "fail", f"Blocked by noindex ({robots_combined.strip()})"))
     else:
-        checks.append(CheckResult("indexable", "Indexability Directive", "pass", "Page allows search indexing"))
+        checks.append(_make_check("indexable", "Indexability Directive", "pass", "Page allows search indexing"))
 
     chars = int(info["visible_text_chars"])  # type: ignore[arg-type]
     if chars >= 1200:
-        checks.append(CheckResult("ssr_text", "SSR HTML Text Extractability", "pass", f"{chars} visible characters in initial HTML"))
+        checks.append(_make_check("ssr_text", "SSR HTML Text Extractability", "pass", f"{chars} visible characters in initial HTML"))
     elif chars >= 300:
-        checks.append(CheckResult("ssr_text", "SSR HTML Text Extractability", "warn", f"Only {chars} visible characters in initial HTML (check client-only tabs)"))
+        checks.append(_make_check("ssr_text", "SSR HTML Text Extractability", "warn", f"Only {chars} visible characters in initial HTML (check client-only tabs)"))
     else:
-        checks.append(CheckResult("ssr_text", "SSR HTML Text Extractability", "fail", f"Only {chars} visible characters in initial HTML (likely client-rendered shell)"))
+        checks.append(_make_check("ssr_text", "SSR HTML Text Extractability", "fail", f"Only {chars} visible characters in initial HTML (likely client-rendered shell)"))
 
     if info["canonical"]:
-        checks.append(CheckResult("canonical", "Canonical URL", "pass", str(info["canonical"])))
+        checks.append(_make_check("canonical", "Canonical URL", "pass", str(info["canonical"])))
     else:
-        checks.append(CheckResult("canonical", "Canonical URL", "warn", "Missing <link rel='canonical'>"))
+        checks.append(_make_check("canonical", "Canonical URL", "warn", "Missing <link rel='canonical'>"))
 
     if info["title"] and info["meta_description"]:
-        checks.append(CheckResult("meta_tags", "Title & Meta Description", "pass", f"Title ({len(str(info['title']))} chars) & meta description present"))
+        checks.append(_make_check("meta_tags", "Title & Meta Description", "pass", f"Title ({len(str(info['title']))} chars) & meta description present"))
     else:
-        checks.append(CheckResult("meta_tags", "Title & Meta Description", "warn", "Missing <title> or <meta name='description'>"))
+        checks.append(_make_check("meta_tags", "Title & Meta Description", "warn", "Missing <title> or <meta name='description'>"))
 
     stypes = list(info["schema_types"])  # type: ignore[arg-type]
     sids = list(info["schema_ids"])  # type: ignore[arg-type]
     if stypes:
         id_note = f" with @id ({len(sids)})" if sids else " (consider adding @id entity anchors)"
-        checks.append(CheckResult("json_ld", "Schema.org JSON-LD", "pass", f"Detected {', '.join(dict.fromkeys(stypes))}{id_note}"))
+        checks.append(_make_check("json_ld", "Schema.org JSON-LD", "pass", f"Detected {', '.join(dict.fromkeys(stypes))}{id_note}"))
     else:
-        checks.append(CheckResult("json_ld", "Schema.org JSON-LD", "warn", "No application/ld+json structured data found"))
+        checks.append(_make_check("json_ld", "Schema.org JSON-LD", "warn", "No application/ld+json structured data found"))
+
+    probe_url = f"{origin}{SOFT_404_PROBE_PATH}"
+    p_status, _, _ = _fetch(probe_url, timeout=min(timeout, 8))
+    soft404_check, soft404_meta = evaluate_soft_404_probe(p_status, probe_url, probe_url)
+    checks.append(soft404_check)
 
     r_status, _, r_body = _fetch(f"{origin}/robots.txt", timeout=timeout)
     if r_status == 200 and r_body:
@@ -429,25 +581,46 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
         blocked_training = [b for b, state in posture.items() if state == "blocked" and b not in search_and_fetch]
         if blocked_search:
             t_note = f"; training/opt-out blocked: {', '.join(blocked_training)}" if blocked_training else ""
-            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"Blocked search/user crawlers: {', '.join(blocked_search)}{t_note}"))
+            checks.append(_make_check("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"Blocked search/user crawlers: {', '.join(blocked_search)}{t_note}"))
         elif blocked_training:
-            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", f"All search/user-fetcher crawlers allowed (training/opt-out blocked: {', '.join(blocked_training)})"))
+            checks.append(_make_check("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", f"All search/user-fetcher crawlers allowed (training/opt-out blocked: {', '.join(blocked_training)})"))
         else:
-            checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", f"All {len(AI_CRAWLERS)} checked AI crawler & control tokens allowed"))
+            checks.append(_make_check("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", f"All {len(AI_CRAWLERS)} checked AI crawler & control tokens allowed"))
     else:
-        checks.append(CheckResult("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"/robots.txt returned HTTP {r_status}"))
+        checks.append(_make_check("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", f"/robots.txt returned HTTP {r_status}"))
 
     l_status, _, l_body = _fetch(f"{origin}/llms.txt", timeout=timeout)
     lf_status, _, lf_body = _fetch(f"{origin}/llms-full.txt", timeout=timeout)
-    llms_check, llms_full_meta = evaluate_llms_endpoints(l_status, l_body, lf_status, lf_body)
+    llms_check, llms_full_meta = evaluate_llms_endpoints(
+        l_status, l_body, lf_status, lf_body, bool(discovery_links["llms_linked"])  # type: ignore[index]
+    )
     checks.append(llms_check)
 
     s_status, _, s_body = _fetch(f"{origin}/sitemap.xml", timeout=timeout)
     if s_status == 200 and "<loc>" in s_body:
         loc_count = len(re.findall(r"<loc>", s_body))
-        checks.append(CheckResult("sitemap_xml", "XML Sitemap", "pass", f"/sitemap.xml present ({loc_count} URLs)"))
+        checks.append(_make_check("sitemap_xml", "XML Sitemap", "pass", f"/sitemap.xml present ({loc_count} URLs)"))
     else:
-        checks.append(CheckResult("sitemap_xml", "XML Sitemap", "warn", f"/sitemap.xml missing or invalid (HTTP {s_status})"))
+        checks.append(_make_check("sitemap_xml", "XML Sitemap", "warn", f"/sitemap.xml missing or invalid (HTTP {s_status})"))
+
+    c_status, _, c_body = _fetch(f"{origin}/.well-known/ai-catalog.json", timeout=min(timeout, 8))
+    parsed_cat = parse_ai_catalog_json(c_body) if c_status == 200 else {"valid_json": False, "spec_version": "", "entries_count": 0}
+    cat_valid = bool(c_status == 200 and parsed_cat["valid_json"])
+    cat_linked = bool(discovery_links["ai_catalog_linked"])  # type: ignore[index]
+    ai_catalog_meta: dict[str, object] = {
+        "present": cat_valid,
+        "http_status": c_status,
+        "valid_json": cat_valid,
+        "spec_version": parsed_cat["spec_version"],
+        "entries_count": parsed_cat["entries_count"],
+        "linked_from_page": cat_linked,
+    }
+    if cat_valid:
+        v_part = f"v{parsed_cat['spec_version']}, " if parsed_cat["spec_version"] else ""
+        l_part = "linked from page/Link header" if cat_linked else 'add <link rel="ai-catalog"> for discovery'
+        checks.append(_make_check("ai_catalog", "AI Discovery Catalog (.well-known)", "pass", f"/.well-known/ai-catalog.json present ({v_part}{parsed_cat['entries_count']} entries; {l_part})"))
+    else:
+        checks.append(_make_check("ai_catalog", "AI Discovery Catalog (.well-known)", "info", "/.well-known/ai-catalog.json not published (optional AgentReady MAY for advertising MCP, OpenAPI, llms.txt & skills)"))
 
     scored_checks = [c for c in checks if c.status != "info"]
     passed = sum(1 for c in scored_checks if c.status == "pass")
@@ -455,12 +628,16 @@ def run_audit(target_url: str, timeout: int = 12) -> dict[str, object]:
     return {
         "url": page_url,
         "origin": origin,
+        "spec_version": AGENTREADY_SPEC_VERSION,
         "score": score,
         "passed": passed,
         "total": len(scored_checks),
         "info_count": len(checks) - len(scored_checks),
         "checks": [asdict(c) for c in checks],
         "llms_full_txt": llms_full_meta,
+        "discovery_links": discovery_links,
+        "soft_404": soft404_meta,
+        "ai_catalog": ai_catalog_meta,
     }
 
 

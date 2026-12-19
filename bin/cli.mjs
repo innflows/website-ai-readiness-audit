@@ -6,14 +6,19 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 import {
+  AGENTREADY_CHECK_MAP,
+  AGENTREADY_SPEC_VERSION,
   AI_CRAWLERS,
   AI_CRAWLER_ROLES,
   PKG_VERSION,
   PROBE_USER_AGENTS,
   detectWafChallenge,
   evaluateLlmsEndpoints,
+  evaluateSoft404Probe,
   extractSchemaGraphFromHtml,
   inspectHtmlDocument,
+  parseAiCatalogJson,
+  parseHttpLinkHeader,
   parseLlmsTxtDocument,
   parseRobotsRules,
   stripVisibleText,
@@ -21,19 +26,31 @@ import {
 import { MCP_TOOLS, handleMcpRequest, startMcpStdioServer } from "./mcp.mjs";
 
 export {
+  AGENTREADY_CHECK_MAP,
+  AGENTREADY_SPEC_VERSION,
   AI_CRAWLERS,
   AI_CRAWLER_ROLES,
   PKG_VERSION,
   PROBE_USER_AGENTS,
   detectWafChallenge,
   evaluateLlmsEndpoints,
+  evaluateSoft404Probe,
   extractSchemaGraphFromHtml,
   inspectHtmlDocument,
+  parseAiCatalogJson,
+  parseHttpLinkHeader,
   parseLlmsTxtDocument,
   parseRobotsRules,
   MCP_TOOLS,
   handleMcpRequest,
 };
+
+const SOFT_404_PROBE_PATH = "/__innflows_404_probe_8f3a1c__";
+
+function buildCheck(id, name, status, detail) {
+  const spec = AGENTREADY_CHECK_MAP[id];
+  return spec ? { id, name, status, detail, ...spec } : { id, name, status, detail };
+}
 
 function isPrivateIp(ip) {
   if (net.isIPv4(ip)) {
@@ -136,18 +153,21 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
   const page = await fetchResource(pageUrl, timeoutSec);
   if (page.status !== 200 || !page.body) {
     const wafReason = detectWafChallenge(page.status, page.headers, page.body);
+    const retryAfter = page.headers["retry-after"];
+    const retryNote =
+      page.status === 429
+        ? retryAfter
+          ? ` (Retry-After: ${retryAfter})`
+          : " (missing Retry-After header per AR-READ-02)"
+        : "";
     const detail = wafReason
-      ? `HTTP ${page.status} (${wafReason}) — non-browser test IP challenged by WAF; verify official crawler access via CDN/server logs (e.g., Cloudflare AI Crawl Control)`
+      ? `HTTP ${page.status}${retryNote} (${wafReason}) — non-browser test IP challenged by WAF; verify official crawler access via CDN/server logs (e.g., Cloudflare AI Crawl Control)`
       : `HTTP status ${page.status}`;
-    checks.push({
-      id: "http_status",
-      name: "Target Page Reachability",
-      status: "fail",
-      detail,
-    });
+    checks.push(buildCheck("http_status", "Target Page Reachability", "fail", detail));
     return {
       url: pageUrl,
       origin,
+      spec_version: AGENTREADY_SPEC_VERSION,
       score: 0,
       passed: 0,
       total: checks.length,
@@ -156,65 +176,39 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
     };
   }
 
-  checks.push({ id: "http_status", name: "Target Page Reachability", status: "pass", detail: "HTTP 200 OK" });
-  const info = inspectHtmlDocument(page.body);
+  checks.push(buildCheck("http_status", "Target Page Reachability", "pass", "HTTP 200 OK"));
+  const info = inspectHtmlDocument(page.body, page.headers.link || "");
 
   const robotsCombined = `${info.meta_robots} ${page.headers["x-robots-tag"] || ""}`.toLowerCase();
   if (robotsCombined.includes("noindex")) {
-    checks.push({
-      id: "indexable",
-      name: "Indexability Directive",
-      status: "fail",
-      detail: `Blocked by noindex (${robotsCombined.trim()})`,
-    });
+    checks.push(buildCheck("indexable", "Indexability Directive", "fail", `Blocked by noindex (${robotsCombined.trim()})`));
   } else {
-    checks.push({ id: "indexable", name: "Indexability Directive", status: "pass", detail: "Page allows search indexing" });
+    checks.push(buildCheck("indexable", "Indexability Directive", "pass", "Page allows search indexing"));
   }
 
   const chars = info.visible_text_chars;
   if (chars >= 1200) {
-    checks.push({
-      id: "ssr_text",
-      name: "SSR HTML Text Extractability",
-      status: "pass",
-      detail: `${chars} visible characters in initial HTML`,
-    });
+    checks.push(buildCheck("ssr_text", "SSR HTML Text Extractability", "pass", `${chars} visible characters in initial HTML`));
   } else if (chars >= 300) {
-    checks.push({
-      id: "ssr_text",
-      name: "SSR HTML Text Extractability",
-      status: "warn",
-      detail: `Only ${chars} visible characters in initial HTML (check client-only tabs)`,
-    });
+    checks.push(
+      buildCheck("ssr_text", "SSR HTML Text Extractability", "warn", `Only ${chars} visible characters in initial HTML (check client-only tabs)`)
+    );
   } else {
-    checks.push({
-      id: "ssr_text",
-      name: "SSR HTML Text Extractability",
-      status: "fail",
-      detail: `Only ${chars} visible characters in initial HTML (likely client-rendered shell)`,
-    });
+    checks.push(
+      buildCheck("ssr_text", "SSR HTML Text Extractability", "fail", `Only ${chars} visible characters in initial HTML (likely client-rendered shell)`)
+    );
   }
 
   if (info.canonical) {
-    checks.push({ id: "canonical", name: "Canonical URL", status: "pass", detail: info.canonical });
+    checks.push(buildCheck("canonical", "Canonical URL", "pass", info.canonical));
   } else {
-    checks.push({ id: "canonical", name: "Canonical URL", status: "warn", detail: "Missing <link rel='canonical'>" });
+    checks.push(buildCheck("canonical", "Canonical URL", "warn", "Missing <link rel='canonical'>"));
   }
 
   if (info.title && info.meta_description) {
-    checks.push({
-      id: "meta_tags",
-      name: "Title & Meta Description",
-      status: "pass",
-      detail: `Title (${info.title.length} chars) & meta description present`,
-    });
+    checks.push(buildCheck("meta_tags", "Title & Meta Description", "pass", `Title (${info.title.length} chars) & meta description present`));
   } else {
-    checks.push({
-      id: "meta_tags",
-      name: "Title & Meta Description",
-      status: "warn",
-      detail: "Missing <title> or <meta name='description'>",
-    });
+    checks.push(buildCheck("meta_tags", "Title & Meta Description", "warn", "Missing <title> or <meta name='description'>"));
   }
 
   const uniqueTypes = [...new Set(info.schema_types)];
@@ -223,27 +217,27 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
       info.schema_ids.length > 0
         ? ` with @id (${info.schema_ids.length})`
         : " (consider adding @id entity anchors)";
-    checks.push({
-      id: "json_ld",
-      name: "Schema.org JSON-LD",
-      status: "pass",
-      detail: `Detected ${uniqueTypes.join(", ")}${idNote}`,
-    });
+    checks.push(buildCheck("json_ld", "Schema.org JSON-LD", "pass", `Detected ${uniqueTypes.join(", ")}${idNote}`));
   } else {
-    checks.push({
-      id: "json_ld",
-      name: "Schema.org JSON-LD",
-      status: "warn",
-      detail: "No application/ld+json structured data found",
-    });
+    checks.push(buildCheck("json_ld", "Schema.org JSON-LD", "warn", "No application/ld+json structured data found"));
   }
 
-  const [robotsRes, llmsRes, llmsFullRes, sitemapRes] = await Promise.all([
+  const soft404ProbeUrl = `${origin}${SOFT_404_PROBE_PATH}`;
+  const [robotsRes, llmsRes, llmsFullRes, sitemapRes, soft404Res, aiCatalogRes] = await Promise.all([
     fetchResource(`${origin}/robots.txt`, timeoutSec),
     fetchResource(`${origin}/llms.txt`, timeoutSec),
     fetchResource(`${origin}/llms-full.txt`, timeoutSec),
     fetchResource(`${origin}/sitemap.xml`, timeoutSec),
+    fetchResource(soft404ProbeUrl, Math.min(timeoutSec, 8)),
+    fetchResource(`${origin}/.well-known/ai-catalog.json`, Math.min(timeoutSec, 8)),
   ]);
+
+  const soft404Eval = evaluateSoft404Probe({
+    status: soft404Res.status,
+    probeUrl: soft404ProbeUrl,
+    finalUrl: soft404Res.finalUrl,
+  });
+  checks.push(soft404Eval.check);
 
   if (robotsRes.status === 200 && robotsRes.body) {
     const posture = parseRobotsRules(robotsRes.body);
@@ -256,54 +250,75 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
       .map(([bot]) => bot);
     if (blockedSearch.length > 0) {
       const trainingNote = blockedTraining.length > 0 ? `; training/opt-out blocked: ${blockedTraining.join(", ")}` : "";
-      checks.push({
-        id: "ai_crawlers",
-        name: "AI Crawler Access (robots.txt)",
-        status: "warn",
-        detail: `Blocked search/user crawlers: ${blockedSearch.join(", ")}${trainingNote}`,
-      });
+      checks.push(
+        buildCheck("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", `Blocked search/user crawlers: ${blockedSearch.join(", ")}${trainingNote}`)
+      );
     } else if (blockedTraining.length > 0) {
-      checks.push({
-        id: "ai_crawlers",
-        name: "AI Crawler Access (robots.txt)",
-        status: "pass",
-        detail: `All search/user-fetcher crawlers allowed (training/opt-out blocked: ${blockedTraining.join(", ")})`,
-      });
+      checks.push(
+        buildCheck(
+          "ai_crawlers",
+          "AI Crawler Access (robots.txt)",
+          "pass",
+          `All search/user-fetcher crawlers allowed (training/opt-out blocked: ${blockedTraining.join(", ")})`
+        )
+      );
     } else {
-      checks.push({
-        id: "ai_crawlers",
-        name: "AI Crawler Access (robots.txt)",
-        status: "pass",
-        detail: `All ${AI_CRAWLERS.length} checked AI crawler & control tokens allowed`,
-      });
+      checks.push(
+        buildCheck("ai_crawlers", "AI Crawler Access (robots.txt)", "pass", `All ${AI_CRAWLERS.length} checked AI crawler & control tokens allowed`)
+      );
     }
   } else {
-    checks.push({
-      id: "ai_crawlers",
-      name: "AI Crawler Access (robots.txt)",
-      status: "warn",
-      detail: `/robots.txt returned HTTP ${robotsRes.status}`,
-    });
+    checks.push(buildCheck("ai_crawlers", "AI Crawler Access (robots.txt)", "warn", `/robots.txt returned HTTP ${robotsRes.status}`));
   }
 
-  const llmsEval = evaluateLlmsEndpoints(llmsRes.status, llmsRes.body, llmsFullRes.status, llmsFullRes.body);
+  const llmsEval = evaluateLlmsEndpoints(
+    llmsRes.status,
+    llmsRes.body,
+    llmsFullRes.status,
+    llmsFullRes.body,
+    info.discovery_links.llms_linked
+  );
   checks.push(llmsEval.check);
 
   if (sitemapRes.status === 200 && sitemapRes.body.includes("<loc>")) {
     const locCount = (sitemapRes.body.match(/<loc>/g) || []).length;
-    checks.push({
-      id: "sitemap_xml",
-      name: "XML Sitemap",
-      status: "pass",
-      detail: `/sitemap.xml present (${locCount} URLs)`,
-    });
+    checks.push(buildCheck("sitemap_xml", "XML Sitemap", "pass", `/sitemap.xml present (${locCount} URLs)`));
   } else {
-    checks.push({
-      id: "sitemap_xml",
-      name: "XML Sitemap",
-      status: "warn",
-      detail: `/sitemap.xml missing or invalid (HTTP ${sitemapRes.status})`,
-    });
+    checks.push(buildCheck("sitemap_xml", "XML Sitemap", "warn", `/sitemap.xml missing or invalid (HTTP ${sitemapRes.status})`));
+  }
+
+  const parsedCatalog = aiCatalogRes.status === 200 ? parseAiCatalogJson(aiCatalogRes.body) : null;
+  const aiCatalogValid = Boolean(aiCatalogRes.status === 200 && parsedCatalog?.valid_json);
+  const aiCatalogSummary = {
+    present: aiCatalogValid,
+    http_status: aiCatalogRes.status,
+    valid_json: aiCatalogValid,
+    spec_version: parsedCatalog?.spec_version || "",
+    entries_count: parsedCatalog?.entries_count || 0,
+    linked_from_page: info.discovery_links.ai_catalog_linked,
+  };
+  if (aiCatalogValid) {
+    const versionPart = aiCatalogSummary.spec_version ? `v${aiCatalogSummary.spec_version}, ` : "";
+    const linkPart = aiCatalogSummary.linked_from_page
+      ? "linked from page/Link header"
+      : 'add <link rel="ai-catalog"> for discovery';
+    checks.push(
+      buildCheck(
+        "ai_catalog",
+        "AI Discovery Catalog (.well-known)",
+        "pass",
+        `/.well-known/ai-catalog.json present (${versionPart}${aiCatalogSummary.entries_count} entries; ${linkPart})`
+      )
+    );
+  } else {
+    checks.push(
+      buildCheck(
+        "ai_catalog",
+        "AI Discovery Catalog (.well-known)",
+        "info",
+        "/.well-known/ai-catalog.json not published (optional AgentReady MAY for advertising MCP, OpenAPI, llms.txt & skills)"
+      )
+    );
   }
 
   const scoredChecks = checks.filter((c) => c.status !== "info");
@@ -312,12 +327,16 @@ export async function runAudit(targetUrl, timeoutSec = 12) {
   return {
     url: pageUrl,
     origin,
+    spec_version: AGENTREADY_SPEC_VERSION,
     score,
     passed,
     total: scoredChecks.length,
     info_count: checks.length - scoredChecks.length,
     checks,
     llms_full_txt: llmsEval.llms_full_txt,
+    discovery_links: info.discovery_links,
+    soft_404: soft404Eval.summary,
+    ai_catalog: aiCatalogSummary,
     platform: "https://www.innflows.com/platform/website-ai-audit",
   };
 }
@@ -648,17 +667,19 @@ export async function compareWebsites(urls, timeoutSec = 12) {
 
 export function formatReportText(report) {
   const icons = { pass: "[PASS]", warn: "[WARN]", fail: "[FAIL]" };
+  const specLabel = report.spec_version ? ` (AgentReady v${report.spec_version})` : "";
   const lines = [
     "",
-    `Website AI-Readiness Audit — ${report.url}`,
-    "=".repeat(68),
+    `Website AI-Readiness Audit — ${report.url}${specLabel}`,
+    "=".repeat(78),
   ];
   for (const c of report.checks) {
     const icon = (icons[c.status] || "[INFO]").padEnd(6, " ");
+    const specTag = c.spec_ref ? `[${c.spec_ref}] `.padEnd(13, " ") : " ".repeat(13);
     const name = String(c.name).padEnd(34, " ");
-    lines.push(`${icon} ${name} ${c.detail}`);
+    lines.push(`${icon} ${specTag}${name} ${c.detail}`);
   }
-  lines.push("-".repeat(68));
+  lines.push("-".repeat(78));
   lines.push(`Summary: ${report.passed}/${report.total} checks passed (Score: ${report.score}/100).`);
   lines.push("Powered by Innflows GEO (https://www.innflows.com/platform/website-ai-audit)");
   lines.push("");

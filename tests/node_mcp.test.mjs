@@ -3,10 +3,15 @@ import test from "node:test";
 
 process.env.AI_AUDIT_IMPORT_ONLY = "1";
 const {
+  AGENTREADY_CHECK_MAP,
+  AGENTREADY_SPEC_VERSION,
   AI_CRAWLERS,
   AI_CRAWLER_ROLES,
   PROBE_USER_AGENTS,
   parseRobotsRules,
+  parseHttpLinkHeader,
+  parseAiCatalogJson,
+  evaluateSoft404Probe,
   inspectHtmlDocument,
   extractSchemaGraphFromHtml,
   parseLlmsTxtDocument,
@@ -126,7 +131,7 @@ test("handleMcpRequest exposes all 5 GEO/AEO tools and executes audit_website_ai
     params: { protocolVersion: "2024-11-05" },
   });
   assert.equal(initReply.result.serverInfo.name, "@innflows/ai-readiness-audit");
-  assert.equal(initReply.result.serverInfo.version, "0.3.3");
+  assert.equal(initReply.result.serverInfo.version, "0.4.0");
 
   const listReply = await handleMcpRequest({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const names = listReply.result.tools.map((t) => t.name);
@@ -183,4 +188,34 @@ test("evaluateLlmsEndpoints detects /llms-full.txt presence and SPA HTML soft-20
   const absent = evaluateLlmsEndpoints(404, "Not Found", 404, "Not Found");
   assert.equal(absent.check.status, "info");
   assert.ok(absent.check.detail.includes("optional"));
+});
+
+test("AgentReady v2.0.1: discovery links, soft-404 probe, and ai-catalog validation", () => {
+  assert.equal(AGENTREADY_SPEC_VERSION, "2.0.1");
+  assert.equal(AGENTREADY_CHECK_MAP.soft_404.spec_ref, "AR-READ-02");
+  assert.equal(AGENTREADY_CHECK_MAP.ai_catalog.spec_ref, "AR-FIND-04");
+
+  const linkHdr =
+    '</llms.txt>; rel="alternate"; type="text/markdown", </.well-known/ai-catalog.json>; rel="ai-catalog"';
+  const parsedHdr = parseHttpLinkHeader(linkHdr);
+  assert.equal(parsedHdr.length, 2);
+
+  const html = `<html><head><link rel="alternate" type="text/markdown" href="/llms.txt"><link rel="ai-catalog" href="/.well-known/ai-catalog.json"></head><body><a href="/llms.txt">llms.txt</a></body></html>`;
+  const info = inspectHtmlDocument(html, linkHdr);
+  assert.equal(info.discovery_links.llms_linked, true);
+  assert.deepEqual(info.discovery_links.llms_link_sources.sort(), ["html_anchor", "html_head", "http_link_header"]);
+  assert.equal(info.discovery_links.ai_catalog_linked, true);
+
+  const ok404 = evaluateSoft404Probe({ status: 404, probeUrl: "https://example.com/__p__", finalUrl: "https://example.com/__p__" });
+  assert.equal(ok404.check.status, "pass");
+  const soft200 = evaluateSoft404Probe({ status: 200, probeUrl: "https://example.com/__p__", finalUrl: "https://example.com/__p__" });
+  assert.equal(soft200.check.status, "fail");
+  assert.equal(soft200.summary.is_soft_404, true);
+  const redir200 = evaluateSoft404Probe({ status: 200, probeUrl: "https://example.com/__p__", finalUrl: "https://example.com/" });
+  assert.equal(redir200.check.status, "warn");
+
+  const validCat = parseAiCatalogJson(JSON.stringify({ specVersion: "0.9", entries: [{ url: "https://example.com/llms.txt" }] }));
+  assert.equal(validCat.valid_json, true);
+  assert.equal(validCat.entries_count, 1);
+  assert.equal(parseAiCatalogJson("<!doctype html><html></html>").valid_json, false);
 });

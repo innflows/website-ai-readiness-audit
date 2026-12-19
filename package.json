@@ -1,7 +1,7 @@
 {
   "name": "@innflows/ai-readiness-audit",
-  "version": "0.3.3",
-  "description": "Zero-dependency GEO & AEO Website AI-Readiness CLI, Node SDK, GitHub Action & 5-Tool MCP Server: audit SSR/meta signals, probe live AI crawler WAF blocks, validate or generate /llms.txt, inspect Schema.org @id graphs, and benchmark sites — by Innflows (www.innflows.com).",
+  "version": "0.4.0",
+  "description": "Zero-dependency AgentReady v2.0.1 & GEO/AEO Website AI-Readiness CLI, Node SDK, GitHub Action & 5-Tool MCP Server: audit SSR/meta/404 signals, probe live AI crawler WAF blocks, validate /llms.txt & discovery links, check /.well-known/ai-catalog.json, and inspect Schema.org @id graphs — by Innflows (www.innflows.com).",
   "type": "module",
   "main": "./bin/cli.mjs",
   "exports": {
@@ -41,6 +41,9 @@
   "keywords": [
     "geo",
     "aeo",
+    "agentready",
+    "agent-readiness",
+    "ai-catalog",
     "generative-engine-optimization",
     "answer-engine-optimization",
     "ai-search",

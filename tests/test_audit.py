@@ -1,11 +1,15 @@
 import unittest
 from ai_readiness_audit import (
+    AGENTREADY_SPEC_VERSION,
     AI_CRAWLERS,
     PROBE_USER_AGENTS,
     detect_waf_challenge,
     evaluate_llms_endpoints,
+    evaluate_soft_404_probe,
     extract_schema_graph_from_html,
     inspect_html_document,
+    parse_ai_catalog_json,
+    parse_http_link_header,
     parse_llms_txt_document,
     parse_robots_rules,
 )
@@ -93,6 +97,27 @@ class TestAIReadinessAudit(unittest.TestCase):
         chk_missing, _ = evaluate_llms_endpoints(404, "Not Found", 404, "Not Found")
         self.assertEqual(chk_missing.status, "info")
         self.assertIn("optional", chk_missing.detail)
+
+    def test_agentready_v2_discovery_soft404_and_catalog(self) -> None:
+        self.assertEqual(AGENTREADY_SPEC_VERSION, "2.0.1")
+        hdr = '</llms.txt>; rel="alternate"; type="text/markdown", </.well-known/ai-catalog.json>; rel="ai-catalog"'
+        self.assertEqual(len(parse_http_link_header(hdr)), 2)
+        html = '<html><head><link rel="alternate" href="/llms.txt"><link rel="ai-catalog" href="/.well-known/ai-catalog.json"></head><body><a href="/llms.txt">llms</a></body></html>'
+        info = inspect_html_document(html, hdr)
+        dl = info["discovery_links"]
+        self.assertTrue(dl["llms_linked"])
+        self.assertTrue(dl["ai_catalog_linked"])
+
+        c404, _ = evaluate_soft_404_probe(404, "https://example.com/__p__", "https://example.com/__p__")
+        self.assertEqual(c404.status, "pass")
+        c200, m200 = evaluate_soft_404_probe(200, "https://example.com/__p__", "https://example.com/__p__")
+        self.assertEqual(c200.status, "fail")
+        self.assertTrue(m200["is_soft_404"])
+
+        cat = parse_ai_catalog_json('{"specVersion":"0.9","entries":[{"url":"https://example.com/llms.txt"}]}')
+        self.assertTrue(cat["valid_json"])
+        self.assertEqual(cat["entries_count"], 1)
+        self.assertFalse(parse_ai_catalog_json("<!doctype html><html></html>")["valid_json"])
 
 
 if __name__ == "__main__":

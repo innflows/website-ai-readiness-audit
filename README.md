@@ -10,12 +10,12 @@ Before AI search engines such as ChatGPT, Gemini, Google AI Overviews, Google AI
 
 ## Quick Start
 
-> **Prefer a zero-install browser check?** Run the same 9-check technical audit online at **[innflows.com/tools/ai-readiness-checker](https://www.innflows.com/tools/ai-readiness-checker)** (free, no signup).
+> **Prefer a zero-install browser check?** Run the same **11-check AgentReady v2.0.1 aligned** technical audit online at **[innflows.com/tools/ai-readiness-checker](https://www.innflows.com/tools/ai-readiness-checker)** (free, no signup).
 
 ### 1. Instant CLI Suite via `npx` (Node.js 18+, Zero Dependencies)
 
 ```bash
-# 1) Full 9-check AI-readiness audit (with optional --fail-under CI gate)
+# 1) Full 11-check AgentReady v2.0.1 & GEO audit (with optional --fail-under CI gate)
 npx @innflows/ai-readiness-audit https://www.innflows.com/platform
 npx @innflows/ai-readiness-audit https://www.innflows.com/platform --fail-under 85
 
@@ -50,7 +50,7 @@ Add `@innflows/ai-readiness-audit` to `claude_desktop_config.json`, `.cursor/mcp
 
 | MCP Tool Name | Purpose |
 | :--- | :--- |
-| `audit_website_ai_readiness` | End-to-end 0–100 GEO/AEO technical readiness score across HTTP status, `noindex`, SSR visible HTML text, canonical/meta tags, `Schema.org` JSON-LD, `/robots.txt`, `/llms.txt`, and `/sitemap.xml`. |
+| `audit_website_ai_readiness` | End-to-end 0–100 AgentReady v2.0.1 & GEO/AEO technical readiness score across HTTP status & 429 `Retry-After` (`AR-FIND-01`), `noindex`, SSR visible HTML text (`AR-READ-01`), accurate HTTP 404 / soft-404 probe (`AR-READ-02`), canonical/meta tags, `Schema.org` JSON-LD (`AR-READ-08`), `/robots.txt` for 12 AI crawlers (`AR-FIND-01`), `/llms.txt` & explicit HTML/Link discovery (`AR-READ-06/07`), `/sitemap.xml` (`AR-FIND-03`), and optional `/.well-known/ai-catalog.json` (`AR-FIND-04`). |
 | `probe_ai_crawler_access` | Live HTTP probe across `OAI-SearchBot`, `GPTBot`, `ChatGPT-User`, `ClaudeBot`, `PerplexityBot`, `Google-Extended`, and `Applebot-Extended` vs. a browser baseline to catch silent WAF/CDN bot blocks. |
 | `inspect_or_generate_llms_txt` | Validates live `/llms.txt` against `llmstxt.org` structure (catching SPA HTML soft-200 shells and dead links) or synthesizes a clean `/llms.txt` from `/sitemap.xml` and homepage metadata. |
 | `inspect_schema_entity_graph` | Parses `application/ld+json` `@graph` blocks, checks `@id` entity links and `Organization.sameAs` HTTP reachability, and outputs starter JSON-LD templates for missing core entities. |
